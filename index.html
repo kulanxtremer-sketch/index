@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>4-Variable K-Map Visual Solver</title>
+<style>
+  body { font-family: Arial, sans-serif; padding:20px; background:#f4f6f8; display:flex; flex-direction:column; align-items:center;}
+  input { padding:8px; width:250px; border-radius:6px; border:1px solid #aaa; margin-right:10px;}
+  button { padding:8px 15px; border:none; border-radius:6px; background:#007bff; color:white; cursor:pointer;}
+  button:hover{background:#0056b3;}
+  table { border-collapse:collapse; margin-top:20px; position: relative;}
+  td, th { width:60px; height:60px; text-align:center; border:1px solid #333; position:relative;}
+  th { background:#ddd; }
+  #expression { margin-top:20px; font-size:20px; font-weight:bold; }
+  .group-box { position:absolute; border:3px solid; pointer-events:none; z-index:0; opacity:0.35; border-radius:8px;}
+</style>
+</head>
+<body>
+
+<h1>4-Variable K-Map Visual Solver</h1>
+<p>Enter minterms (0–15) separated by commas:</p>
+<input type="text" id="minterms" placeholder="e.g. 0,1,2,5,7,12">
+<button onclick="generateKMap()">Solve</button>
+
+<div style="position:relative;">
+  <table id="kmap"></table>
+</div>
+
+<div id="expression"></div>
+
+<script>
+const kmapOrder=[
+  [0,1,3,2],
+  [4,5,7,6],
+  [12,13,15,14],
+  [8,9,11,10]
+];
+const variables=["A","B","C","D"];
+const rowLabels=["00","01","11","10"];
+const colLabels=["00","01","11","10"];
+const colors=["red","blue","green","orange","purple","pink"];
+let kmapGlobal=[];
+
+function getBinary(num){return num.toString(2).padStart(4,"0");}
+
+function generateKMap(){
+  // Clear previous group boxes
+  document.querySelectorAll('.group-box').forEach(e=>e.remove());
+
+  let input=document.getElementById("minterms").value;
+  let minterms=input.split(",").map(n=>parseInt(n.trim())).filter(n=>!isNaN(n)&&n>=0&&n<=15);
+
+  // Fill table
+  let table="<tr><th>AB\\CD</th><th>00</th><th>01</th><th>11</th><th>10</th></tr>";
+  let kmap=[];
+  for(let r=0;r<4;r++){
+    kmap.push([]);
+    table+=`<tr><th>${rowLabels[r]}</th>`;
+    for(let c=0;c<4;c++){
+      let num=kmapOrder[r][c];
+      let val=minterms.includes(num)?1:0;
+      kmap[r].push(val);
+      table+=`<td id="cell-${num}">${val}<br><small>(${num})</small></td>`;
+    }
+    table+="</tr>";
+  }
+  document.getElementById("kmap").innerHTML=table;
+  kmapGlobal=kmap;
+
+  // Generate prime implicants
+  let primeImplicants=getPrimeImplicants(minterms);
+  let essential=selectEssential(primeImplicants,minterms);
+
+  // Highlight cells
+  essential.forEach((g,idx)=>{
+    drawGroupBox(g.cells,colors[idx%colors.length]);
+  });
+
+  // SOP
+  let sop=essential.map(g=>binaryToLiteral(g.pattern)).join(" + ");
+  document.getElementById("expression").innerText="Minimal SOP: "+(sop||"0");
+}
+
+// Generate prime implicants
+function getPrimeImplicants(minterms){
+  let groups=[];
+  let sizes=[8,4,2,1];
+  minterms.forEach(m=>{
+    sizes.forEach(size=>{
+      let cells=tryMakeGroup(m,size,minterms);
+      if(cells.length>0){
+        let pattern=getPattern(cells);
+        if(!groups.some(g=>g.pattern===pattern)) groups.push({cells,pattern});
+      }
+    });
+  });
+  return groups;
+}
+
+function tryMakeGroup(m,size,minterms){
+  let r,c;
+  for(let i=0;i<4;i++) for(let j=0;j<4;j++) if(kmapOrder[i][j]===m){r=i;c=j;}
+  if(size===1) return [m];
+  if(size===2){
+    let nc=(c+1)%4; if(minterms.includes(kmapOrder[r][nc])) return [m,kmapOrder[r][nc]];
+    let nr=(r+1)%4; if(minterms.includes(kmapOrder[nr][c])) return [m,kmapOrder[nr][c]];
+  }
+  if(size===4){
+    let cells=[[r,c],[r,(c+1)%4],[(r+1)%4,c],[(r+1)%4,(c+1)%4]];
+    if(cells.every(([rr,cc])=>minterms.includes(kmapOrder[rr][cc]))) return cells.map(([rr,cc])=>kmapOrder[rr][cc]);
+  }
+  if(size===8){
+    let temp=[];
+    for(let rr=0;rr<2;rr++) for(let cc=0;cc<4;cc++){
+      let rrW=(r+rr)%4, ccW=(c+cc)%4; let num=kmapOrder[rrW][ccW];
+      if(!minterms.includes(num)) return [];
+      temp.push(num);
+    }
+    return temp;
+  }
+  return [];
+}
+
+function getPattern(cells){
+  let bits=cells.map(n=>getBinary(n).split(''));
+  let pattern="";
+  for(let i=0;i<4;i++){
+    let same=bits.every(b=>b[i]===bits[0][i]);
+    pattern+=same?bits[0][i]:"-";
+  }
+  return pattern;
+}
+
+function binaryToLiteral(pattern){
+  let term="";
+  for(let i=0;i<4;i++){
+    if(pattern[i]==='1') term+=variables[i];
+    else if(pattern[i]==='0') term+=variables[i]+"'";
+  }
+  return term||"1";
+}
+
+function selectEssential(primeImplicants,minterms){
+  let uncovered=new Set(minterms);
+  let essential=[];
+  primeImplicants.sort((a,b)=>b.cells.length-a.cells.length);
+  for(let g of primeImplicants){
+    if(g.cells.some(n=>uncovered.has(n))){
+      essential.push(g);
+      g.cells.forEach(n=>uncovered.delete(n));
+    }
+    if(uncovered.size===0) break;
+  }
+  return essential;
+}
+
+// Draw rectangle around cells
+function drawGroupBox(cells,color){
+  let table=document.getElementById('kmap');
+  let rect=document.createElement('div');
+  rect.classList.add('group-box');
+  rect.style.borderColor=color;
+
+  let tdElems=cells.map(n=>document.getElementById('cell-'+n));
+  let rects=tdElems.map(td=>td.getBoundingClientRect());
+  let tableRect=table.getBoundingClientRect();
+
+  let left=Math.min(...rects.map(r=>r.left))-tableRect.left;
+  let top=Math.min(...rects.map(r=>r.top))-tableRect.top;
+  let right=Math.max(...rects.map(r=>r.right))-tableRect.left;
+  let bottom=Math.max(...rects.map(r=>r.bottom))-tableRect.top;
+
+  rect.style.left=left+'px';
+  rect.style.top=top+'px';
+  rect.style.width=(right-left)+'px';
+  rect.style.height=(bottom-top)+'px';
+
+  table.parentElement.appendChild(rect);
+}
+</script>
+
+</body>
+</html>
